@@ -1,23 +1,18 @@
-import scipy.io
 import numpy as np
-import matplotlib.pyplot as plt
-import os
-import random
-import itertools
+import os, sys
 import pickle
 
 import torch
 import torch.nn as nn
 import torch.optim as optim
-from torch.nn.utils.rnn import pad_sequence, pack_padded_sequence, pad_packed_sequence
 from torch.utils.data import Dataset, DataLoader, random_split
 
 class TimeSeriesDataset(Dataset):
-    def __init__(self, data, labels):
+    def __init__(self, data, labels=None):
         # data: list of variable-length tensors (each tensor is a sequence of time points with two features)
         # labels: list of corresponding label tensors (each tensor is a sequence of 0 or 1 states)
         self.data = data
-        self.labels = labels
+        self.labels = labels if labels else None
     
     def __len__(self):
         return len(self.data)
@@ -25,31 +20,43 @@ class TimeSeriesDataset(Dataset):
     def __getitem__(self, idx):
         # Return a tuple of (input_sequence, label_sequence, sequence_length)
         sequence = self.data[idx]
-        label = self.labels[idx]
         length = sequence.size(0)  # Get the number of time steps (sequence length)
-        return sequence, label, length
+        
+        if self.labels:
+            label = self.labels[idx]
+            return sequence, label, length
+
+        else:
+            return sequence, length
 
 if __name__ == '__main__':
-    # Load training data from pickle file
-    data = '/work/users/s/m/smyersn/elston/projects/gillespie/data/gillespie_simulations_big.pkl'
-
-    with open(data, 'rb') as file:
-        sims = pickle.load(file)
-
-    # Format training data
-    x_sim = [torch.from_numpy(np.column_stack((sim[2], sim[3]))).float() for sim in sims]
-    y_sim = [torch.from_numpy(sim[1]).float() for sim in sims]
-
-    dataset = TimeSeriesDataset(x_sim, y_sim)
-
-    # Define the sizes for training and validation sets
-    train_size = int(0.8 * len(dataset))
-    val_size = len(dataset) - train_size
-
-    # Split the dataset into training and validation sets
-    # train_dataset[0] = first example (intensities, state, len)
-    train_dataset, val_dataset = random_split(dataset, [train_size, val_size])
+    # Load vars
+    sim_file = str(sys.argv[1])
+    output_dir = str(sys.argv[2])
     
-    # Pickle simulations
-    with open('../data/train_val_datasets_big.pkl', 'wb') as f:
-        pickle.dump((train_dataset, val_dataset), f)
+    sim_filename = os.path.basename(sim_file)
+
+    dataset_filename = sim_filename.replace("gillespie", "datasets")
+    dataset_file = f'{output_dir}/{dataset_filename}'
+    
+    if not os.path.exists(dataset_file):
+        with open(sim_file, 'rb') as file:
+            sims = pickle.load(file)
+
+        # Format training data   
+        x_sim = [torch.from_numpy(np.column_stack((sim[1], sim[2]))).float() for sim in sims if len(sim[1]) >= 5]
+        y_sim = [torch.from_numpy(sim[0]).float() for sim in sims if len(sim[1]) >= 5]
+
+        dataset = TimeSeriesDataset(x_sim, y_sim)
+
+        # Define the sizes for training and validation sets
+        train_size = int(0.8 * len(dataset))
+        val_size = int(0.1 * len(dataset))
+        test_size = len(dataset) - train_size - val_size
+
+        # Split the dataset into training and validation sets
+        train_dataset, val_dataset, test_dataset = random_split(dataset, [train_size, val_size, test_size])
+        
+        # Pickle simulations
+        with open(dataset_file, 'wb') as f:
+            pickle.dump((train_dataset, val_dataset, test_dataset), f)

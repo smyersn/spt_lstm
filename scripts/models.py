@@ -40,6 +40,71 @@ class lstm(nn.Module):
 
         return out
     
+class lstm_grl(nn.Module):
+    def __init__(self, input_size=2, hidden_size=64, num_layers=3, lambda_=1, 
+                 dropout_p=0):
+        super(lstm_grl, self).__init__()
+                
+        self.lstm = nn.LSTM(input_size, 
+                            hidden_size, 
+                            num_layers,
+                            dropout=dropout_p if num_layers > 1 else 0, 
+                            batch_first=True, 
+                            bidirectional=True)
+        
+        self.dropout = nn.Dropout(p=dropout_p)
+                
+        self.track_classifier = nn.Sequential(
+            nn.Linear(2*hidden_size, 1),
+            nn.Sigmoid())
+
+        self.domain_classifier = nn.Sequential(
+            GradientReversalLayer(lambda_),
+            nn.Linear(2*hidden_size, hidden_size),
+            nn.ReLU(),
+            nn.Dropout(dropout_p),
+            nn.Linear(hidden_size, 1),  # Binary domain classification
+            nn.Sigmoid())
+        
+    def forward(self, x, lengths):
+        # Pack the padded sequences
+        packed_input = pack_padded_sequence(x, lengths, batch_first=True, enforce_sorted=False)
+        packed_output, _ = self.lstm(packed_input)
+        
+        # Unpack the sequences
+        lstm_out, _ = pad_packed_sequence(packed_output, batch_first=True)
+        
+        # Dropout before fully connected layer
+        features = self.dropout(lstm_out)
+
+        # Track classification with FCL
+        state_prediction = self.track_classifier(features)
+
+        # Domain classification through GRL
+        pooled_features = torch.mean(features, dim=1)
+        domain_prediction = self.domain_classifier(pooled_features)
+
+        return state_prediction, domain_prediction
+
+class GradientReversalFunction(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, x, lambda_):
+        ctx.lambda_ = lambda_
+        return x
+
+    @staticmethod
+    def backward(ctx, grad_output):
+        lambda_ = ctx.lambda_
+        return -lambda_ * grad_output, None
+
+class GradientReversalLayer(nn.Module):
+    def __init__(self, lambda_=1.0):
+        super(GradientReversalLayer, self).__init__()
+        self.lambda_ = lambda_
+
+    def forward(self, x):
+        return GradientReversalFunction.apply(x, self.lambda_)
+    
 class cnn(nn.Module):
     def __init__(self, out_channels=16, dropout_p=0):
         super(cnn, self).__init__()
